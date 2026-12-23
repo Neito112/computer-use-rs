@@ -198,6 +198,26 @@ pub fn list_tools_json() -> Value {
             "agent_id": {"type": "string", "default": "default"},
             "ttl_ms": {"type": "integer"},
             "limit": {"type": "integer", "default": 20}
+        }), &[]),
+        tool_def("computer_mouse_relative", "Move mouse by relative (dx, dy) deltas for 3D FPS/TPS cameras and Pointer-Lock simulators.", json!({
+            "dx": {"type": "integer"},
+            "dy": {"type": "integer"},
+            "duration_ms": {"type": "integer", "default": 180},
+            "steps": {"type": "integer", "default": 18},
+            "agent_id": {"type": "string", "default": "default"}
+        }), &["dx", "dy"]),
+        tool_def("computer_hold_key", "Hold one or more keys (with Hardware ScanCode) for duration_ms, then release.", json!({
+            "keys": {"type": "array", "items": {"type": "string"}},
+            "duration_ms": {"type": "integer", "default": 500},
+            "agent_id": {"type": "string", "default": "default"}
+        }), &["keys"]),
+        tool_def("computer_game_step", "Synchronized game/simulator step: hold keys + relative mouse pan + optional click.", json!({
+            "hold_keys": {"type": "array", "items": {"type": "string"}, "default": []},
+            "mouse_dx": {"type": "integer", "default": 0},
+            "mouse_dy": {"type": "integer", "default": 0},
+            "click_button": {"type": "string", "enum": ["left", "right", "middle"]},
+            "duration_ms": {"type": "integer", "default": 300},
+            "agent_id": {"type": "string", "default": "default"}
         }), &[])
     ])
 }
@@ -326,6 +346,7 @@ fn call_tool_inner(state: &AppState, name: &str, args: &Value) -> Result<Value, 
                     clicks,
                     state.settings.smooth_mouse,
                     state.settings.smooth_duration_ms,
+                    state.settings.human_like,
                 )?;
                 state.overlay.pulse_click(agent_id, Some(el.center_x as f64), Some(el.center_y as f64), button);
             }
@@ -375,7 +396,7 @@ fn call_tool_inner(state: &AppState, name: &str, args: &Value) -> Result<Value, 
                     state.settings.smooth_duration_ms,
                     Some(&format!("type [{id}]")),
                 );
-                input::click(el.center_x, el.center_y, "left", 1, state.settings.smooth_mouse, state.settings.smooth_duration_ms)?;
+                input::click(el.center_x, el.center_y, "left", 1, state.settings.smooth_mouse, state.settings.smooth_duration_ms, state.settings.human_like)?;
                 thread::sleep(Duration::from_millis(60));
                 if clear_first {
                     input::press_key("ctrl+a", "press", 1)?;
@@ -459,7 +480,7 @@ fn call_tool_inner(state: &AppState, name: &str, args: &Value) -> Result<Value, 
                     input::background_click(hwnd, sx - vp.screen_left, sy - vp.screen_top, button, clicks)?;
                 } else {
                     state.overlay.move_cursor(agent_id, sx as f64, sy as f64, state.settings.smooth_mouse, state.settings.smooth_duration_ms, None);
-                    input::click(sx, sy, button, clicks, state.settings.smooth_mouse, state.settings.smooth_duration_ms)?;
+                    input::click(sx, sy, button, clicks, state.settings.smooth_mouse, state.settings.smooth_duration_ms, state.settings.human_like)?;
                     state.overlay.pulse_click(agent_id, Some(sx as f64), Some(sy as f64), button);
                 }
             }
@@ -477,7 +498,7 @@ fn call_tool_inner(state: &AppState, name: &str, args: &Value) -> Result<Value, 
             if !state.settings.dry_run {
                 let _lock = state.input_lock.lock().unwrap();
                 state.overlay.move_cursor(agent_id, sx as f64, sy as f64, state.settings.smooth_mouse, state.settings.smooth_duration_ms, None);
-                input::move_mouse(sx, sy, state.settings.smooth_mouse, state.settings.smooth_duration_ms)?;
+                input::move_mouse(sx, sy, state.settings.smooth_mouse, state.settings.smooth_duration_ms, state.settings.human_like)?;
             }
             Ok(text_res(json!({"ok": true, "dry_run": state.settings.dry_run, "x": sx, "y": sy})))
         }
@@ -688,6 +709,60 @@ fn call_tool_inner(state: &AppState, name: &str, args: &Value) -> Result<Value, 
                 }
                 _ => Ok(text_res(json!({"ok": true, "leases": state.leases.status()}))),
             }
+        }
+
+        "computer_mouse_relative" => {
+            let dx = args.get("dx").and_then(|v| v.as_i64()).ok_or("Missing `dx`")? as i32;
+            let dy = args.get("dy").and_then(|v| v.as_i64()).ok_or("Missing `dy`")? as i32;
+            let dur = args.get("duration_ms").and_then(|v| v.as_u64()).unwrap_or(180);
+            let steps = args.get("steps").and_then(|v| v.as_u64()).unwrap_or(18) as usize;
+            state.leases.check_access("desktop", agent_id)?;
+            state.check_failsafe()?;
+            if !state.settings.dry_run {
+                let _lock = state.input_lock.lock().unwrap();
+                input::move_mouse_relative(dx, dy, dur, steps)?;
+            }
+            state.log.push("computer_mouse_relative", agent_id, format!("dx={dx} dy={dy}"));
+            Ok(text_res(json!({"ok": true, "dry_run": state.settings.dry_run, "dx": dx, "dy": dy})))
+        }
+
+        "computer_hold_key" => {
+            let keys: Vec<String> = args
+                .get("keys")
+                .and_then(|v| v.as_array())
+                .ok_or("Missing `keys` array")?
+                .iter()
+                .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                .collect();
+            let dur = args.get("duration_ms").and_then(|v| v.as_u64()).unwrap_or(500);
+            state.leases.check_access("desktop", agent_id)?;
+            state.check_failsafe()?;
+            if !state.settings.dry_run {
+                let _lock = state.input_lock.lock().unwrap();
+                input::hold_keys(&keys, dur)?;
+            }
+            state.log.push("computer_hold_key", agent_id, format!("{keys:?} {dur}ms"));
+            Ok(text_res(json!({"ok": true, "dry_run": state.settings.dry_run, "keys": keys, "duration_ms": dur})))
+        }
+
+        "computer_game_step" => {
+            let hold: Vec<String> = args
+                .get("hold_keys")
+                .and_then(|v| v.as_array())
+                .map(|arr| arr.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect())
+                .unwrap_or_default();
+            let dx = args.get("mouse_dx").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+            let dy = args.get("mouse_dy").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+            let click_btn = args.get("click_button").and_then(|v| v.as_str());
+            let dur = args.get("duration_ms").and_then(|v| v.as_u64()).unwrap_or(300);
+            state.leases.check_access("desktop", agent_id)?;
+            state.check_failsafe()?;
+            if !state.settings.dry_run {
+                let _lock = state.input_lock.lock().unwrap();
+                input::execute_game_step(&hold, dx, dy, click_btn, dur)?;
+            }
+            state.log.push("computer_game_step", agent_id, format!("hold={hold:?} dx={dx} dy={dy}"));
+            Ok(text_res(json!({"ok": true, "dry_run": state.settings.dry_run, "hold_keys": hold, "mouse_dx": dx, "mouse_dy": dy})))
         }
 
         _ => Err(format!("Unknown tool: {name}")),

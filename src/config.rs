@@ -12,6 +12,8 @@ pub struct Settings {
     pub max_dimension: u32,
     pub jpeg_quality: u8,
     pub lease_ttl_ms: u64,
+    pub human_like: bool,
+    pub use_scancode: bool,
 }
 
 fn env_bool(name: &str, default: bool) -> bool {
@@ -48,6 +50,8 @@ impl Settings {
             max_dimension: (env_u64("COMPUTER_USE_MAX_DIM", 1280) as u32).max(256),
             jpeg_quality: (env_u64("COMPUTER_USE_JPEG_QUALITY", 80) as u8).clamp(10, 100),
             lease_ttl_ms: env_u64("COMPUTER_USE_LEASE_TTL_MS", 15_000).max(500),
+            human_like: env_bool("COMPUTER_USE_HUMAN_LIKE", true),
+            use_scancode: env_bool("COMPUTER_USE_SCANCODE", true),
         }
     }
 }

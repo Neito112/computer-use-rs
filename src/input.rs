@@ -1,14 +1,15 @@
 use crate::windows_mgr::{get_clipboard_text, set_clipboard_text};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::MapWindowPoints;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
-    KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL,
-    MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP,
-    MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK,
-    MOUSEEVENTF_WHEEL, MOUSEINPUT, VIRTUAL_KEY,
+    MapVirtualKeyW, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT,
+    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, KEYEVENTF_UNICODE,
+    MAPVK_VK_TO_VSC, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN,
+    MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE,
+    MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL,
+    MOUSEINPUT, VIRTUAL_KEY,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     ChildWindowFromPointEx, EnumChildWindows, GetClassNameW, GetCursorPos, GetSystemMetrics,
@@ -65,25 +66,43 @@ fn ease_in_out_cubic(t: f64) -> f64 {
     }
 }
 
-pub fn move_mouse(x: i32, y: i32, smooth: bool, duration_ms: u64) -> Result<(), String> {
-    if smooth && duration_ms > 0 {
-        let (sx, sy) = get_cursor_pos();
-        let dist = (((x - sx).pow(2) + (y - sy).pow(2)) as f64).sqrt();
-        if dist >= 4.0 {
-            let steps = 18usize;
-            let delay = Duration::from_millis((duration_ms / steps as u64).max(1));
-            for i in 1..=steps {
-                let e = ease_in_out_cubic(i as f64 / steps as f64);
-                let ix = sx + ((x - sx) as f64 * e).round() as i32;
-                let iy = sy + ((y - sy) as f64 * e).round() as i32;
-                move_mouse(ix, iy, false, 0)?;
-                if i < steps {
-                    thread::sleep(delay);
-                }
-            }
-            return Ok(());
+pub fn bezier_point(sx: f64, sy: f64, cx: f64, cy: f64, tx: f64, ty: f64, t: f64) -> (i32, i32) {
+    let u = 1.0 - t;
+    let x = u * u * sx + 2.0 * u * t * cx + t * t * tx;
+    let y = u * u * sy + 2.0 * u * t * cy + t * t * ty;
+    (x.round() as i32, y.round() as i32)
+}
+
+pub fn human_move_mouse(x: i32, y: i32, duration_ms: u64) -> Result<(), String> {
+    let (sx, sy) = get_cursor_pos();
+    let dx = (x - sx) as f64;
+    let dy = (y - sy) as f64;
+    let dist = (dx * dx + dy * dy).sqrt();
+    if dist < 4.0 || duration_ms == 0 {
+        return move_mouse_raw(x, y);
+    }
+    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().subsec_nanos();
+    let sign = if nanos % 2 == 0 { 1.0 } else { -1.0 };
+    let arc = (dist * 0.08).min(28.0) * sign;
+    let nx = -dy / dist;
+    let ny = dx / dist;
+    let cx = sx as f64 + dx * 0.5 + nx * arc;
+    let cy = sy as f64 + dy * 0.5 + ny * arc;
+
+    let steps = 20usize;
+    let delay = Duration::from_millis((duration_ms / steps as u64).max(1));
+    for i in 1..=steps {
+        let e = ease_in_out_cubic(i as f64 / steps as f64);
+        let (ix, iy) = bezier_point(sx as f64, sy as f64, cx, cy, x as f64, y as f64, e);
+        move_mouse_raw(ix, iy)?;
+        if i < steps {
+            thread::sleep(delay);
         }
     }
+    Ok(())
+}
+
+fn move_mouse_raw(x: i32, y: i32) -> Result<(), String> {
     let (ax, ay) = to_abs_virtual(x, y);
     let inp = INPUT {
         r#type: INPUT_MOUSE,
@@ -99,6 +118,71 @@ pub fn move_mouse(x: i32, y: i32, smooth: bool, duration_ms: u64) -> Result<(), 
         },
     };
     send_inputs(&[inp])
+}
+
+pub fn move_mouse(x: i32, y: i32, smooth: bool, duration_ms: u64, human_like: bool) -> Result<(), String> {
+    if smooth && duration_ms > 0 {
+        if human_like {
+            return human_move_mouse(x, y, duration_ms);
+        }
+        let (sx, sy) = get_cursor_pos();
+        let dist = (((x - sx).pow(2) + (y - sy).pow(2)) as f64).sqrt();
+        if dist >= 4.0 {
+            let steps = 18usize;
+            let delay = Duration::from_millis((duration_ms / steps as u64).max(1));
+            for i in 1..=steps {
+                let e = ease_in_out_cubic(i as f64 / steps as f64);
+                let ix = sx + ((x - sx) as f64 * e).round() as i32;
+                let iy = sy + ((y - sy) as f64 * e).round() as i32;
+                move_mouse_raw(ix, iy)?;
+                if i < steps {
+                    thread::sleep(delay);
+                }
+            }
+            return Ok(());
+        }
+    }
+    move_mouse_raw(x, y)
+}
+
+pub fn distribute_delta(total: i32, steps: usize) -> Vec<i32> {
+    let n = steps.max(1);
+    let base = total / n as i32;
+    let rem = total % n as i32;
+    let mut out = vec![base; n];
+    for i in 0..rem.unsigned_abs() as usize {
+        out[i] += if rem >= 0 { 1 } else { -1 };
+    }
+    out
+}
+
+pub fn move_mouse_relative(dx: i32, dy: i32, duration_ms: u64, steps: usize) -> Result<(), String> {
+    let n = steps.max(1);
+    let xs = distribute_delta(dx, n);
+    let ys = distribute_delta(dy, n);
+    let delay = Duration::from_millis((duration_ms / n as u64).max(1));
+    for i in 0..n {
+        if xs[i] != 0 || ys[i] != 0 {
+            let inp = INPUT {
+                r#type: INPUT_MOUSE,
+                Anonymous: INPUT_0 {
+                    mi: MOUSEINPUT {
+                        dx: xs[i],
+                        dy: ys[i],
+                        mouseData: 0,
+                        dwFlags: MOUSEEVENTF_MOVE,
+                        time: 0,
+                        dwExtraInfo: 0,
+                    },
+                },
+            };
+            send_inputs(&[inp])?;
+        }
+        if i + 1 < n && duration_ms > 0 {
+            thread::sleep(delay);
+        }
+    }
+    Ok(())
 }
 
 pub fn mouse_button(button: &str, action: &str) -> Result<(), String> {
@@ -134,15 +218,17 @@ pub fn click(
     clicks: u32,
     smooth: bool,
     duration_ms: u64,
+    human_like: bool,
 ) -> Result<(), String> {
-    move_mouse(x, y, smooth, duration_ms)?;
+    move_mouse(x, y, smooth, duration_ms, human_like)?;
     thread::sleep(Duration::from_millis(10));
+    let dwell = if human_like { 45 } else { 15 };
     for i in 0..clicks.max(1) {
         mouse_button(button, "down")?;
-        thread::sleep(Duration::from_millis(15));
+        thread::sleep(Duration::from_millis(dwell));
         mouse_button(button, "up")?;
         if i + 1 < clicks {
-            thread::sleep(Duration::from_millis(50));
+            thread::sleep(Duration::from_millis(55));
         }
     }
     Ok(())
@@ -156,7 +242,7 @@ pub fn drag(
     button: &str,
     duration_ms: u64,
 ) -> Result<(), String> {
-    move_mouse(x1, y1, false, 0)?;
+    move_mouse(x1, y1, false, 0, false)?;
     thread::sleep(Duration::from_millis(20));
     mouse_button(button, "down")?;
     let steps = 15usize;
@@ -165,7 +251,7 @@ pub fn drag(
         let t = i as f64 / steps as f64;
         let ix = x1 + ((x2 - x1) as f64 * t).round() as i32;
         let iy = y1 + ((y2 - y1) as f64 * t).round() as i32;
-        let _ = move_mouse(ix, iy, false, 0);
+        let _ = move_mouse(ix, iy, false, 0, false);
         thread::sleep(delay);
     }
     mouse_button(button, "up")
@@ -173,7 +259,7 @@ pub fn drag(
 
 pub fn scroll(delta_y: i32, delta_x: i32, x: Option<i32>, y: Option<i32>) -> Result<(), String> {
     if let (Some(sx), Some(sy)) = (x, y) {
-        move_mouse(sx, sy, false, 0)?;
+        move_mouse(sx, sy, false, 0, false)?;
         thread::sleep(Duration::from_millis(10));
     }
     let mut events = Vec::new();
@@ -268,7 +354,11 @@ fn is_extended_vk(vk: u16) -> bool {
 }
 
 fn key_event(vk: u16, down: bool) -> Result<(), String> {
+    let scan = unsafe { MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC) as u16 };
     let mut flags = if down { Default::default() } else { KEYEVENTF_KEYUP };
+    if scan != 0 {
+        flags |= KEYEVENTF_SCANCODE;
+    }
     if is_extended_vk(vk) {
         flags |= KEYEVENTF_EXTENDEDKEY;
     }
@@ -277,7 +367,7 @@ fn key_event(vk: u16, down: bool) -> Result<(), String> {
         Anonymous: INPUT_0 {
             ki: KEYBDINPUT {
                 wVk: VIRTUAL_KEY(vk),
-                wScan: 0,
+                wScan: scan,
                 dwFlags: flags,
                 time: 0,
                 dwExtraInfo: 0,
@@ -285,6 +375,57 @@ fn key_event(vk: u16, down: bool) -> Result<(), String> {
         },
     };
     send_inputs(&[inp])
+}
+
+pub fn hold_keys(keys: &[String], duration_ms: u64) -> Result<(), String> {
+    if keys.is_empty() {
+        return Err("keys cannot be empty".to_string());
+    }
+    let mut vks = Vec::with_capacity(keys.len());
+    for k in keys {
+        vks.push(resolve_vk(k)?);
+    }
+    for &vk in &vks {
+        key_event(vk, true)?;
+    }
+    thread::sleep(Duration::from_millis(duration_ms.min(15_000)));
+    for &vk in vks.iter().rev() {
+        let _ = key_event(vk, false);
+    }
+    Ok(())
+}
+
+pub fn execute_game_step(
+    hold: &[String],
+    mouse_dx: i32,
+    mouse_dy: i32,
+    click_button: Option<&str>,
+    duration_ms: u64,
+) -> Result<(), String> {
+    let mut vks = Vec::with_capacity(hold.len());
+    for k in hold {
+        vks.push(resolve_vk(k)?);
+    }
+    for &vk in &vks {
+        key_event(vk, true)?;
+    }
+    let res = (|| -> Result<(), String> {
+        if mouse_dx != 0 || mouse_dy != 0 {
+            move_mouse_relative(mouse_dx, mouse_dy, duration_ms, 18)?;
+        } else if duration_ms > 0 {
+            thread::sleep(Duration::from_millis(duration_ms.min(15_000)));
+        }
+        if let Some(btn) = click_button {
+            mouse_button(btn, "down")?;
+            thread::sleep(Duration::from_millis(45));
+            mouse_button(btn, "up")?;
+        }
+        Ok(())
+    })();
+    for &vk in vks.iter().rev() {
+        let _ = key_event(vk, false);
+    }
+    res
 }
 
 pub fn press_key(combo: &str, action: &str, repeat: u32) -> Result<(), String> {
@@ -494,5 +635,20 @@ mod tests {
         assert_eq!(resolve_vk("f5").unwrap(), 0x74);
         assert_eq!(resolve_vk("a").unwrap(), b'A' as u16);
         assert!(resolve_vk("nonexistent_key").is_err());
+    }
+
+    #[test]
+    fn test_distribute_delta_exact_sum() {
+        for total in [0, 1, -1, 100, -137, 500] {
+            let parts = distribute_delta(total, 18);
+            assert_eq!(parts.len(), 18);
+            assert_eq!(parts.iter().sum::<i32>(), total);
+        }
+    }
+
+    #[test]
+    fn test_bezier_point_endpoints() {
+        assert_eq!(bezier_point(10.0, 20.0, 50.0, 80.0, 200.0, 300.0, 0.0), (10, 20));
+        assert_eq!(bezier_point(10.0, 20.0, 50.0, 80.0, 200.0, 300.0, 1.0), (200, 300));
     }
 }

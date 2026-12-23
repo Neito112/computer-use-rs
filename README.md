@@ -21,6 +21,7 @@ flowchart LR
 - **dHash Loop Breaker**: Computes 64-bit perceptual difference hashes before & after actions; warns the agent immediately if a click produced no visual change twice in a row.
 - **Multi-Agent Lease Broker (`computer_lease`)**: Prevents two agents from clobbering each other's mouse/focus with TTL-bounded leases.
 - **Live Multi-Cursor Overlay**: Click-through Win32 layered cursors with thinking halo, click ripple, and configurable linger/fade-out.
+- **Human-Like Game & 3D Simulator Control**: Hardware ScanCodes (`KEYEVENTF_SCANCODE`), organic Bezier mouse curves (`COMPUTER_USE_HUMAN_LIKE=1`), relative 3D camera pan (`computer_mouse_relative`), timed multi-key holds (`computer_hold_key`), and synchronized game steps (`computer_game_step`).
 - **Background Mode (`target_hwnd`)**: `PrintWindow` + `PostMessageW` for occluded Win32 windows without stealing focus.
 
 ---
@@ -46,7 +47,7 @@ cargo build --release
 
 ---
 
-## 16 MCP Tools
+## 19 MCP Tools
 
 | Tool | Purpose |
 |---|---|
@@ -66,6 +67,9 @@ cargo build --release
 | `computer_clipboard` | `get` / `set` Unicode clipboard |
 | `computer_cursors` | `list`, `show`, `move`, `pulse`, `think`, `remove`, `clear` |
 | `computer_lease` | `acquire`, `release`, `status`, `log` |
+| `computer_mouse_relative` | Relative `(dx, dy)` mouse pan for 3D FPS/TPS cameras & Pointer-Lock simulators |
+| `computer_hold_key` | Hold one or more keys (with Hardware ScanCode) for `duration_ms` |
+| `computer_game_step` | Synchronized step: hold keys + relative mouse pan + optional click |
 
 ---
 

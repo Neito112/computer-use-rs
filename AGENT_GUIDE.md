@@ -19,7 +19,13 @@ Nếu `click_element` trả về `loop_warning`, nghĩa là màn hình không đ
 - Trước khi thực hiện chuỗi thao tác dài: `computer_lease(action="acquire", scope="desktop", agent_id="agent-1")`.
 - Sau khi xong: `computer_lease(action="release", scope="desktop", agent_id="agent-1")`.
 
-## 4. System Prompt mẫu (Copy-Paste)
+## 4. Điều khiển Game & 3D Simulator như người thật
+- **Di chuyển + xoay camera đồng thời**: Dùng `computer_game_step(hold_keys=["w", "shift"], mouse_dx=120, mouse_dy=0, duration_ms=300)`.
+- **Xoay camera 3D / Pointer-Lock**: Dùng `computer_mouse_relative(dx=..., dy=...)` (không dùng tọa độ tuyệt đối).
+- **Giữ phím (WASD/Space)**: Dùng `computer_hold_key(keys=["w"], duration_ms=500)` (gửi kèm Hardware ScanCode cho DirectX/Unity/Unreal).
+- **Lưu ý**: Chạy game ở chế độ **Borderless Fullscreen** (hoặc Windowed). Nếu game chạy quyền Admin, hãy chạy `computer-use-rs.exe` bằng quyền Admin.
+
+## 5. System Prompt mẫu (Copy-Paste)
 ```text
 You control Windows via `computer-use-rs`.
 1. Always start with `observe_ui(thought="...")` to get numbered `[id]` UI elements.
